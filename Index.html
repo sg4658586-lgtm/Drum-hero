@@ -1,0 +1,308 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DRUM HERO</title>
+<style>
+* { box-sizing:border-box; }
+body {
+  margin:0; background:#090b13; color:white;
+  font-family:Arial,sans-serif; text-align:center;
+}
+header {
+  padding:15px; background:linear-gradient(90deg,#171c30,#303653,#171c30);
+  border-bottom:3px solid #e5b34c;
+}
+h1 {
+  margin:0; font-size:34px; letter-spacing:5px;
+  color:#f5c85b; text-shadow:2px 3px #8b381c;
+}
+#stats {
+  display:flex; justify-content:space-around;
+  padding:12px 4px; background:#151827;
+  font-weight:bold; flex-wrap:wrap; gap:10px;
+}
+.stat span { display:block; color:#f5c85b; font-size:20px; }
+button {
+  background:#e5b34c; border:0; border-radius:6px;
+  padding:12px 18px; margin:8px; font-weight:bold;
+  font-size:15px; color:#17120a;
+}
+button:active { transform:scale(.96); }
+#status { color:#69e8b1; min-height:22px; }
+#game {
+  display:block; width:100%; max-width:650px;
+  height: min(64vh,570px); margin:auto;
+  background:#101522; border:2px solid #555d70;
+  touch-action:manipulation;
+}
+#help { color:#b9bfd0; font-size:13px; padding:12px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>DRUM HERO</h1>
+  <div style="letter-spacing:3px;font-size:11px;margin-top:5px">
+    WORLD TOUR EDITION
+  </div>
+</header>
+
+<div id="stats">
+  <div class="stat">SCORE<span id="score">0</span></div>
+  <div class="stat">COMBO<span id="combo">0</span></div>
+  <div class="stat">ACCURACY<span id="accuracy">100%</span></div>
+</div>
+
+<div>
+  <button onclick="connectMIDI()">CONNECT DED-80</button>
+  <button onclick="startGame()">START SONG</button>
+</div>
+
+<div id="status">Connect your drums to begin!</div>
+
+<canvas id="game"></canvas>
+
+<div id="help">
+  Kick · Snare · Hi-hat · Toms · Cymbals<br>
+  Hit the matching drum when its note reaches the bottom line.
+</div>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+const names = ["KICK","SNARE","HI-HAT","TOMS","CYMBALS"];
+const colors = ["#e5c54b","#e84c58","#e9c83e","#438ee8","#43c66d"];
+
+const midiMap = {
+  36:0, 38:1, 46:2,
+  48:3, 45:3, 43:3,
+  51:4, 49:4
+};
+
+let notes = [];
+let running = false;
+let startTime = 0;
+let score = 0;
+let combo = 0;
+let hits = 0;
+let misses = 0;
+let midiReady = false;
+
+const hitLine = 0.82;
+const travelTime = 2300;
+const hitWindow = 160;
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = rect.width * dpr;
+  canvas.height = rect.height * dpr;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+}
+window.addEventListener("resize",resize);
+resize();
+
+function makeChart() {
+  notes = [];
+  // Temporary practice chart. Real song charts come later.
+  const pattern = [
+    [0,1],[1,1],[2,1],[1,1],
+    [0,1],[1,1],[2,1],[3,1],
+    [0,1],[1,1],[2,1],[4,1],
+    [0,1],[1,1],[2,1],[3,1]
+  ];
+
+  const beat = 500;
+  for(let i=0;i<pattern.length;i++) {
+    notes.push({
+      lane:pattern[i][0],
+      time:1800+i*beat,
+      judged:false,
+      missed:false
+    });
+  }
+
+  // Add a few extra notes for a fuller practice pattern.
+  [0,2,4,6,8,10,12,14].forEach(i => {
+    notes.push({
+      lane:0,
+      time:1800+i*beat+250,
+      judged:false,
+      missed:false
+    });
+  });
+
+  notes.sort((a,b)=>a.time-b.time);
+}
+
+function startGame() {
+  makeChart();
+  score=0; combo=0; hits=0; misses=0;
+  updateStats();
+  startTime=performance.now();
+  running=true;
+  document.getElementById("status").textContent =
+    "SONG STARTED — LET'S PLAY!";
+}
+
+function updateStats() {
+  document.getElementById("score").textContent=score;
+  document.getElementById("combo").textContent=combo;
+  const total=hits+misses;
+  document.getElementById("accuracy").textContent=
+    total ? Math.round(hits/total*100)+"%" : "100%";
+}
+
+function drumHit(lane) {
+  if(!running) return;
+
+  const now=performance.now()-startTime;
+  let best=null;
+  let bestDiff=Infinity;
+
+  for(const n of notes) {
+    if(n.judged || n.missed || n.lane!==lane) continue;
+    const diff=Math.abs(n.time-now);
+    if(diff<bestDiff) {
+      best=n;
+      bestDiff=diff;
+    }
+  }
+
+  if(best && bestDiff<=hitWindow) {
+    best.judged=true;
+    hits++;
+    combo++;
+    score+=100+(combo>=10?50:0);
+    document.getElementById("status").textContent =
+      bestDiff<65 ? "PERFECT!" : "GOOD!";
+  } else {
+    document.getElementById("status").textContent =
+      "MISS — KEEP GOING!";
+  }
+  updateStats();
+}
+
+async function connectMIDI() {
+  if(!navigator.requestMIDIAccess) {
+    document.getElementById("status").textContent =
+      "Web MIDI isn't available in this browser page.";
+    return;
+  }
+
+  try {
+    const midi=await navigator.requestMIDIAccess();
+    midiReady=true;
+    let count=0;
+
+    for(const input of midi.inputs.values()) {
+      count++;
+      input.onmidimessage = event => {
+        const [command,note,velocity]=event.data;
+        if((command & 0xF0)===0x90 && velocity>0) {
+          if(midiMap[note]!==undefined) {
+            drumHit(midiMap[note]);
+          }
+        }
+      };
+    }
+
+    document.getElementById("status").textContent =
+      count ? "DED-80 CONNECTED! HIT YOUR DRUMS!" :
+      "MIDI connected, but no input device found.";
+  } catch(error) {
+    document.getElementById("status").textContent =
+      "Connection error: "+error.message;
+  }
+}
+
+function draw() {
+  const w=canvas.clientWidth;
+  const h=canvas.clientHeight;
+  const laneW=w/5;
+  const lineY=h*hitLine;
+
+  ctx.clearRect(0,0,w,h);
+
+  // Highway background
+  for(let i=0;i<5;i++) {
+    ctx.fillStyle=i%2===0?"#171d2b":"#202637";
+    ctx.fillRect(i*laneW,0,laneW,h);
+    ctx.strokeStyle="#465064";
+    ctx.lineWidth=1;
+    ctx.strokeRect(i*laneW,0,laneW,h);
+
+    ctx.fillStyle=colors[i];
+    ctx.globalAlpha=.14;
+    ctx.fillRect(i*laneW,0,laneW,h);
+    ctx.globalAlpha=1;
+
+    // Target circles
+    ctx.beginPath();
+    ctx.arc(i*laneW+laneW/2,lineY,14,0,Math.PI*2);
+    ctx.fillStyle=colors[i];
+    ctx.fill();
+    ctx.strokeStyle="white";
+    ctx.lineWidth=2;
+    ctx.stroke();
+
+    ctx.fillStyle="white";
+    ctx.font="bold 10px Arial";
+    ctx.textAlign="center";
+    ctx.fillText(names[i],i*laneW+laneW/2,h-12);
+  }
+
+  // Hit line
+  ctx.fillStyle="#ffffff";
+  ctx.globalAlpha=.7;
+  ctx.fillRect(0,lineY+22,w,2);
+  ctx.globalAlpha=1;
+
+  const now=running?performance.now()-startTime:0;
+
+  for(const n of notes) {
+    if(n.judged || n.missed) continue;
+
+    const progress=1-(n.time-now)/travelTime;
+    if(progress<0 || progress>1.2) continue;
+
+    const y=progress*lineY;
+    const x=n.lane*laneW+laneW*.12;
+    const nw=laneW*.76;
+
+    ctx.shadowColor=colors[n.lane];
+    ctx.shadowBlur=14;
+    ctx.fillStyle=colors[n.lane];
+    ctx.fillRect(x,y-11,nw,22);
+    ctx.shadowBlur=0;
+    ctx.strokeStyle="white";
+    ctx.lineWidth=2;
+    ctx.strokeRect(x,y-11,nw,22);
+  }
+
+  if(running) {
+    for(const n of notes) {
+      if(!n.judged && !n.missed && now>n.time+hitWindow) {
+        n.missed=true;
+        misses++;
+        combo=0;
+        updateStats();
+      }
+    }
+
+    if(notes.every(n=>n.judged||n.missed)) {
+      running=false;
+      document.getElementById("status").textContent =
+        "PRACTICE COMPLETE! SCORE: "+score;
+    }
+  }
+
+  requestAnimationFrame(draw);
+}
+draw();
+</script>
+</body>
+</html>
